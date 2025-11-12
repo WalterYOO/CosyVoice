@@ -464,13 +464,19 @@ async def ws_tts_zero_shot_bi(websocket: WebSocket):
     
     # 合成任务状态
     synthesis_completed = False
+    # 片段序号计数器
+    segment_counter = 0
 
     async def _safe_send_text(message: str):
         with contextlib.suppress(Exception):
             await websocket.send_text(message)
 
+    async def _safe_send_json(data):
+        with contextlib.suppress(Exception):
+            await websocket.send_json(data)
+
     def synth_worker():
-        nonlocal last_activity, synthesis_completed
+        nonlocal last_activity, synthesis_completed, segment_counter
         while not stop_event.is_set():
             try:
                 job = job_queue.get(timeout=0.5)
@@ -503,6 +509,17 @@ async def ws_tts_zero_shot_bi(websocket: WebSocket):
                                 break
                             loop.call_soon_threadsafe(out_queue.put_nowait, pcm[off: off + chunk_size])
                             last_activity = time.monotonic()
+
+                    # 发送片段完成消息
+                    # 增加片段计数器
+                    segment_counter += 1
+                    # 构造包含片段标识、内容和序号的消息
+                    segment_msg = {
+                        "type": "segment_complete",
+                        "segment_index": segment_counter,
+                        "content": tts_text
+                    }
+                    loop.call_soon_threadsafe(asyncio.create_task, _safe_send_json(segment_msg))
 
                 # 如果是最终合成，通知客户端
                 if is_final:
