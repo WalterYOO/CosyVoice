@@ -5,7 +5,9 @@ import time
 import threading
 import queue
 import contextlib
-from typing import Generator
+import re
+import unicodedata
+from typing import Generator, List, Optional
 from contextlib import asynccontextmanager
 
 # Ensure third-party path is available as in examples
@@ -47,6 +49,124 @@ def _init_model() -> CosyVoice2:
 
 
 resampler = torchaudio.transforms.Resample(orig_freq=24000, new_freq=16000)
+
+
+def is_pure_symbols(text: str) -> bool:
+    """判断文本是否为纯符号（不含任何字母或数字）。
+
+    - 用于过滤掉如 Markdown 分割线（例如 "---", "***", "___" 等）或其他仅由符号组成的片段。
+    - 如果文本包含任意字母或数字（包括中文字符，Unicode 类别 L/N），则认为不是纯符号。
+    """
+    s = text.strip()
+    if not s:
+        return True
+
+    # 只要包含字母或数字，就不是纯符号
+    for ch in s:
+        cat = unicodedata.category(ch)
+        if cat and (cat[0] == "L" or cat[0] == "N"):
+            return False
+
+    # 常见的分隔/装饰符模式（3个及以上的 -, _, *, =, ~, # 等）
+    if re.fullmatch(r"[-_*=~#]{3,}", s):
+        return True
+
+    # 其余不含字母或数字的，视为纯符号
+    return True
+
+
+class StreamTextProcessor:
+    """流式文本处理器，用于重组和拆句"""
+    
+    def __init__(self):
+        self.buffer = ""
+        self.full_text = ""
+    
+    def add_text(self, text: str) -> None:
+        """添加流式文本"""
+        if text:
+            self.buffer += text
+            self.full_text += text
+    
+    def get_sentences(self) -> List[str]:
+        """获取可处理的完整句子列表，基于参考代码实现的复杂流式文本组装分割功能"""
+        sentences = []
+        placeholder = "<<DOT_PLACEHOLDER>>"
+        
+        # 当前缓冲区文本就是buffer本身，无需join操作
+        current_text = self.buffer
+        
+        # 使用与参考代码一致的规则进行切分：
+        # - 统一换行符
+        # - 行首编号的点号使用占位符避免切分
+        # - 终止标点后可选引号一起作为句子结束
+        
+        # 统一换行
+        norm = re.sub(r'(?:\r\n|\r|\n|\\r\\n|\\r|\\n)+', '\n', current_text)
+        
+        # 行首编号占位（用于 "1. " 这样的格式）
+        norm = re.sub(r'(?m)(^[ \t#+]*\d+)\.(\s)', r'\1' + placeholder + r'\2', norm)
+        
+        # 行首编号且位于行尾（当前块末尾）的占位，避免将孤立的 "1." 提前输出
+        norm = re.sub(r'(?m)(^[ \t#+]*\d+)\.(?=$)', r'\1' + placeholder, norm)
+        
+        # 终止符正则表达式（含可选尾部引号）
+        end_pattern = re.compile(r'.*?[\.。!！\?？;；:：](?:["\'"”’])?')
+        
+        # 遍历每一行：除最后一行外，未完成尾部直接作为句子输出；最后一行尾部进入缓冲
+        lines = norm.split('\n')
+        remainder_tail = ""
+        
+        for idx, line in enumerate(lines):
+            last_idx = 0
+            
+            # 使用正则表达式查找句子结束位置
+            for m in end_pattern.finditer(line):
+                seg = m.group(0).replace(placeholder, '.').strip()
+                if seg and not is_pure_symbols(seg):
+                    sentences.append(seg)
+                last_idx = m.end()
+            
+            # 处理行尾部未完成的文本
+            tail = line[last_idx:]
+            if idx < len(lines) - 1:
+                # 换行视为段落结束：直接输出该行尾部
+                tail_out = tail.replace(placeholder, '.').strip()
+                if tail_out and not is_pure_symbols(tail_out):
+                    sentences.append(tail_out)
+            else:
+                # 仅最后一行尾部进入缓冲，保留占位符以避免误切分
+                remainder_tail = tail
+        
+        # 更新缓冲区，只保留最后一行未完成的尾部文本（保留占位符）
+        self.buffer = remainder_tail
+        
+        return sentences
+    
+    def get_final_sentences(self) -> List[str]:
+        """处理流式文字输入结束时，获取所有句子，包括缓冲区中的最后一部分"""
+        # 1. 先调用get_sentences获取正常的sentences
+        sentences = self.get_sentences()
+        
+        # 2. 处理buffer中剩余的内容，参考llm_tts_client.py中的逻辑
+        if self.buffer.strip():
+            # 还原行首编号占位符
+            sentence = self.buffer.strip().replace('<<DOT_PLACEHOLDER>>', '.')
+            if sentence and not is_pure_symbols(sentence):
+                sentences.append(sentence)
+        
+        # 3. 返回最后获取的所有sentences
+        return sentences
+    
+    def get_full_text(self) -> str:
+        """获取所有已接收的文本"""
+        return self.full_text
+    
+    def reset(self) -> None:
+        """重置处理器"""
+        self.buffer = ""
+        self.full_text = ""
+
 
 def _pcm_stream_zero_shot(model: CosyVoice2, tts_text: str, zero_shot_spk_id: str, text_frontend: bool) -> Generator[bytes, None, None]:
     # Use stream=True to get incremental chunks
@@ -312,6 +432,243 @@ async def ws_tts_zero_shot(websocket: WebSocket):
                 with contextlib.suppress(Exception):
                     await t
 
+
+@app.websocket("/ws/tts/zero_shot_bi")
+async def ws_tts_zero_shot_bi(websocket: WebSocket):
+    await websocket.accept()
+
+    model: CosyVoice2 = websocket.app.state.cosyvoice
+    if model is None:
+        await websocket.send_text("error: model not initialized")
+        await websocket.close(code=1011)
+        return
+
+    # 线程安全的任务队列
+    job_queue: queue.Queue = queue.Queue()
+    # 异步输出队列
+    out_queue: asyncio.Queue = asyncio.Queue()
+
+    stop_event = threading.Event()
+    synth_active = threading.Event()
+    loop = asyncio.get_running_loop()
+    last_activity = time.monotonic()
+    
+    # 流式文本处理器
+    text_processor = StreamTextProcessor()
+    
+    # 默认配置
+    config = {
+        "spk_id": "cheng",  # 默认使用 cheng 作为说话人
+        "text_frontend": True
+    }
+    
+    # 合成任务状态
+    synthesis_completed = False
+
+    async def _safe_send_text(message: str):
+        with contextlib.suppress(Exception):
+            await websocket.send_text(message)
+
+    def synth_worker():
+        nonlocal last_activity, synthesis_completed
+        while not stop_event.is_set():
+            try:
+                job = job_queue.get(timeout=0.5)
+            except queue.Empty:
+                continue
+            if job is None:
+                break
+
+            synth_active.set()
+            try:
+                # 更新活动时间
+                last_activity = time.monotonic()
+                tts_text = job.get("tts_text", "")
+                spk_id = config["spk_id"]
+                text_frontend = config["text_frontend"]
+                is_final = job.get("is_final", False)
+
+                # 生成音频流并推送到输出队列
+                for i in model.inference_zero_shot(tts_text, '', '', zero_shot_spk_id=spk_id, stream=True, text_frontend=text_frontend):
+                    if stop_event.is_set():
+                        break
+                    audio_24k = i['tts_speech']
+                    audio_16k = resampler(audio_24k)
+                    pcm = (audio_16k.numpy() * (2 ** 15)).astype('int16').tobytes()
+
+                    chunk_size = 4096
+                    for off in range(0, len(pcm), chunk_size):
+                        if stop_event.is_set():
+                            break
+                        loop.call_soon_threadsafe(out_queue.put_nowait, pcm[off: off + chunk_size])
+                        last_activity = time.monotonic()
+
+                # 如果是最终合成，通知客户端
+                if is_final:
+                    synthesis_completed = True
+                    loop.call_soon_threadsafe(asyncio.create_task, _safe_send_text("synth_complete"))
+                last_activity = time.monotonic()
+            except Exception as e:
+                loop.call_soon_threadsafe(asyncio.create_task, _safe_send_text(f"error: {str(e)}"))
+            finally:
+                synth_active.clear()
+
+    worker = threading.Thread(target=synth_worker, daemon=True)
+    worker.start()
+
+    async def sender_task():
+        try:
+            while True:
+                chunk = await out_queue.get()
+                if chunk is None:
+                    break
+                await websocket.send_bytes(chunk)
+        except WebSocketDisconnect:
+            stop_event.set()
+            with contextlib.suppress(Exception):
+                job_queue.put(None)
+            with contextlib.suppress(Exception):
+                await out_queue.put(None)
+        except asyncio.CancelledError:
+            return
+
+    async def receiver_task():
+        nonlocal last_activity, synthesis_completed
+        while True:
+            try:
+                payload = await websocket.receive_json()
+            except WebSocketDisconnect:
+                stop_event.set()
+                with contextlib.suppress(Exception):
+                    job_queue.put(None)
+                with contextlib.suppress(Exception):
+                    await out_queue.put(None)
+                break
+            except asyncio.CancelledError:
+                return
+
+            last_activity = time.monotonic()
+            msg_type = payload.get("type")
+            
+            # 心跳处理
+            if msg_type in ("heartbeat", "ping"):
+                with contextlib.suppress(Exception):
+                    await websocket.send_text("pong")
+                continue
+            
+            # 说话人列表请求
+            if msg_type == "list_spks":
+                try:
+                    spks = model.list_available_spks()
+                    with contextlib.suppress(Exception):
+                        await websocket.send_json({"type": "spks_list", "spks": spks})
+                except Exception as e:
+                    with contextlib.suppress(Exception):
+                        await websocket.send_text(f"error: {str(e)}")
+                continue
+            
+            # 配置更新
+            if msg_type == "config":
+                new_spk_id = payload.get("spk_id")
+                new_text_frontend = payload.get("text_frontend")
+                
+                if new_spk_id is not None:
+                    config["spk_id"] = new_spk_id
+                if new_text_frontend is not None:
+                    config["text_frontend"] = bool(new_text_frontend)
+                
+                with contextlib.suppress(Exception):
+                    await websocket.send_json({"type": "config_updated", "config": config})
+                continue
+            
+            # 流式文本输入
+            if msg_type == "text":
+                text = payload.get("text", "")
+                if text:
+                    text_processor.add_text(text)
+                    # 尝试获取完整句子并处理
+                    sentences = text_processor.get_sentences()
+                    for sentence in sentences:
+                        print(f"sentence: {sentence}")
+                        job = {
+                            "tts_text": sentence,
+                            "is_final": False
+                        }
+                        try:
+                            job_queue.put_nowait(job)
+                        except queue.Full:
+                            with contextlib.suppress(Exception):
+                                await websocket.send_text("error: job queue full")
+                continue
+            
+            # 结束标记
+            if msg_type == "end":
+                # 检查是否有未处理的文本
+                remaining_text = text_processor.buffer.strip()
+                print(f"remaining_text: {remaining_text}")
+                # 无论是否有剩余文本，都提交一个结束的job
+                job = {
+                    "tts_text": remaining_text,
+                    "is_final": True
+                }
+                try:
+                    job_queue.put_nowait(job)
+                except queue.Full:
+                    with contextlib.suppress(Exception):
+                        await websocket.send_text("error: job queue full")
+                continue
+
+        # 断开连接时的清理
+        stop_event.set()
+        with contextlib.suppress(Exception):
+            job_queue.put(None)
+        with contextlib.suppress(Exception):
+            await out_queue.put(None)
+
+    async def watchdog_task():
+        nonlocal last_activity
+        try:
+            while True:
+                await asyncio.sleep(1)
+                idle_for = time.monotonic() - last_activity
+                # 如果空闲时间超过10秒且没有活动的合成任务，关闭连接
+                if idle_for > 10 and job_queue.empty() and not synth_active.is_set() and out_queue.empty():
+                    with contextlib.suppress(Exception):
+                        await websocket.send_text("closing: idle timeout")
+                    with contextlib.suppress(Exception):
+                        await websocket.close(code=1000)
+                    stop_event.set()
+                    with contextlib.suppress(Exception):
+                        job_queue.put(None)
+                    with contextlib.suppress(Exception):
+                        await out_queue.put(None)
+                    break
+        except asyncio.CancelledError:
+            return
+
+    # 创建并启动任务
+    receiver = asyncio.create_task(receiver_task())
+    sender = asyncio.create_task(sender_task())
+    watchdog = asyncio.create_task(watchdog_task())
+
+    try:
+        # 等待任一任务完成
+        await asyncio.wait([receiver, sender, watchdog], return_when=asyncio.FIRST_COMPLETED)
+    finally:
+        # 清理资源
+        stop_event.set()
+        with contextlib.suppress(Exception):
+            job_queue.put(None)
+        with contextlib.suppress(Exception):
+            await out_queue.put(None)
+        with contextlib.suppress(Exception):
+            await websocket.close()
+        worker.join(timeout=1.0)
+        for t in (receiver, sender, watchdog):
+            if not t.done():
+                t.cancel()
+                with contextlib.suppress(Exception):
+                    await t
 
 if __name__ == "__main__":
     import uvicorn

@@ -116,10 +116,12 @@ python -m ttsserver.client_zero_shot --text "你好，这是一段测试文本�
 
 ## 流式 TTS（零样本） - WebSocket API
 
+### 标准 WebSocket TTS
+
 - 路径：`/ws/tts/zero_shot`
 - 消息格式：JSON
 
-### WebSocket 请求消息类型
+#### WebSocket 请求消息类型
 
 1. **TTS 合成请求**
    ```json
@@ -140,7 +142,7 @@ python -m ttsserver.client_zero_shot --text "你好，这是一段测试文本�
    {"type": "list_spks"}
    ```
 
-### WebSocket 响应消息类型
+#### WebSocket 响应消息类型
 
 1. **PCM 音频数据**：二进制消息，包含 16k 单声道 s16le PCM 数据
 2. **文本状态消息**：
@@ -149,6 +151,63 @@ python -m ttsserver.client_zero_shot --text "你好，这是一段测试文本�
    - `"error: 错误信息"`：错误提示
    - `"closing: 原因"`：连接关闭提示
 3. **说话人列表响应**（当请求 `list_spks` 时）
+   ```json
+   {"type": "spks_list", "spks": ["bella", "..."]}
+   ```
+
+### 双向流式 WebSocket TTS
+
+- 路径：`/ws/tts/zero_shot_bi`
+- 功能：支持双向流式文本输入和音频输出，适用于实时对话场景
+
+#### WebSocket 请求消息类型
+
+1. **文本输入消息**
+   ```json
+   {
+     "type": "text",
+     "text": "要合成的文本片段"
+   }
+   ```
+
+2. **结束标记消息**
+   ```json
+   {
+     "type": "end"
+   }
+   ```
+
+3. **配置更新消息**
+   ```json
+   {
+     "type": "config",
+     "spk_id": "bella",
+     "text_frontend": true
+   }
+   ```
+
+4. **获取说话人列表请求**
+   ```json
+   {"type": "list_spks"}
+   ```
+
+5. **心跳消息**
+   ```json
+   {"type": "heartbeat"}
+   ```
+
+#### WebSocket 响应消息类型
+
+1. **PCM 音频数据**：二进制消息，包含 16k 单声道 s16le PCM 数据
+2. **文本状态消息**：
+   - `"synth_complete"`：当前合成任务完成
+   - `"pong"`：心跳响应
+   - `"error: 错误信息"`：错误提示
+3. **配置更新确认**：
+   ```json
+   {"type": "config_updated", "config": {...}}
+   ```
+4. **说话人列表响应**：
    ```json
    {"type": "spks_list", "spks": ["bella", "..."]}
    ```
