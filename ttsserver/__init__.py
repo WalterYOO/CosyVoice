@@ -1,0 +1,1 @@
+"""CosyVoice TTS FastAPI package."""
