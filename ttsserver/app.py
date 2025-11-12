@@ -489,19 +489,20 @@ async def ws_tts_zero_shot_bi(websocket: WebSocket):
                 is_final = job.get("is_final", False)
 
                 # 生成音频流并推送到输出队列
-                for i in model.inference_zero_shot(tts_text, '', '', zero_shot_spk_id=spk_id, stream=True, text_frontend=text_frontend):
-                    if stop_event.is_set():
-                        break
-                    audio_24k = i['tts_speech']
-                    audio_16k = resampler(audio_24k)
-                    pcm = (audio_16k.numpy() * (2 ** 15)).astype('int16').tobytes()
-
-                    chunk_size = 4096
-                    for off in range(0, len(pcm), chunk_size):
+                if tts_text:
+                    for i in model.inference_zero_shot(tts_text, '', '', zero_shot_spk_id=spk_id, stream=True, text_frontend=text_frontend):
                         if stop_event.is_set():
                             break
-                        loop.call_soon_threadsafe(out_queue.put_nowait, pcm[off: off + chunk_size])
-                        last_activity = time.monotonic()
+                        audio_24k = i['tts_speech']
+                        audio_16k = resampler(audio_24k)
+                        pcm = (audio_16k.numpy() * (2 ** 15)).astype('int16').tobytes()
+
+                        chunk_size = 4096
+                        for off in range(0, len(pcm), chunk_size):
+                            if stop_event.is_set():
+                                break
+                            loop.call_soon_threadsafe(out_queue.put_nowait, pcm[off: off + chunk_size])
+                            last_activity = time.monotonic()
 
                 # 如果是最终合成，通知客户端
                 if is_final:
