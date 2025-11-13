@@ -331,13 +331,24 @@ async def ws_tts_zero_shot(websocket: WebSocket):
     synth_active = threading.Event()
     loop = asyncio.get_running_loop()
     last_activity = time.monotonic()
+    
+    # 片段序号计数器
+    segment_counter = 0
+    # 累计音频长度（秒），用于计算时间戳
+    total_audio_length = 0.0
+    # 全局chunk计数器，用于跟踪所有音频块的序号
+    global_chunk_counter = 0
 
     async def _safe_send_text(message: str):
         with contextlib.suppress(Exception):
             await websocket.send_text(message)
+            
+    async def _safe_send_json(data):
+        with contextlib.suppress(Exception):
+            await websocket.send_json(data)
 
     def synth_worker():
-        nonlocal last_activity
+        nonlocal last_activity, segment_counter, total_audio_length, global_chunk_counter
         while not stop_event.is_set():
             try:
                 job = job_queue.get(timeout=0.5)
@@ -353,12 +364,24 @@ async def ws_tts_zero_shot(websocket: WebSocket):
                 tts_text = job.get("tts_text", "")
                 spk_id = job.get("zero_shot_spk_id", "bella")
                 text_frontend = bool(job.get("text_frontend", True))
+                
+                # 记录当前segment的第一个chunk序号
+                segment_first_chunk = global_chunk_counter
+                # 初始化当前segment的音频长度（秒）
+                segment_duration = 0.0
 
                 # Generate stream and push PCM chunks to async out_queue
                 for i in model.inference_zero_shot(tts_text, '', '', zero_shot_spk_id=spk_id, stream=True, text_frontend=text_frontend):
                     if stop_event.is_set():
                         break
                     audio_24k = i['tts_speech']
+
+                    # 计算当前音频片段的长度（秒）
+                    if len(audio_24k.shape) == 2:
+                        segment_duration += audio_24k.shape[1] / 24000.0  # 使用原始采样率24000Hz
+                    elif len(audio_24k.shape) == 1:
+                        segment_duration += audio_24k.shape[0] / 24000.0  # 使用原始采样率24000Hz
+                    
                     audio_16k = resampler(audio_24k)
                     pcm = (audio_16k.numpy() * (2 ** 15)).astype('int16').tobytes()
 
@@ -367,9 +390,42 @@ async def ws_tts_zero_shot(websocket: WebSocket):
                         if stop_event.is_set():
                             break
                         loop.call_soon_threadsafe(out_queue.put_nowait, pcm[off: off + chunk_size])
-                        # 每发送一个音频分片，刷新活动时间
+                        # 每发送一个音频分片，刷新活动时间和更新全局chunk计数器
                         last_activity = time.monotonic()
-
+                        global_chunk_counter += 1
+                
+                # 计算当前segment的最后一个chunk序号
+                segment_last_chunk = global_chunk_counter - 1
+                
+                # 增加片段计数器
+                segment_counter += 1
+                
+                # 计算当前片段的起止时间
+                start_time = total_audio_length
+                end_time = total_audio_length + segment_duration
+                
+                # 更新累计音频长度
+                total_audio_length = end_time
+                
+                # 转换为SRT格式
+                srt_start_time = seconds_to_srt_time(start_time)
+                srt_end_time = seconds_to_srt_time(end_time)
+                srt_timestamp = f"{srt_start_time} --> {srt_end_time}"
+                
+                # 构造包含片段标识、内容、序号和时间戳的消息
+                segment_msg = {
+                    "type": "segment_complete",
+                    "spk_id": spk_id,
+                    "segment_index": segment_counter,
+                    "content": tts_text,
+                    "timestamp": srt_timestamp,
+                    "start_time": srt_start_time,
+                    "end_time": srt_end_time,
+                    "first_chunk_index": segment_first_chunk,
+                    "last_chunk_index": segment_last_chunk
+                }
+                loop.call_soon_threadsafe(asyncio.create_task, _safe_send_json(segment_msg))
+                
                 # Notify client that current synthesis job has completed
                 loop.call_soon_threadsafe(asyncio.create_task, _safe_send_text("synth_complete"))
                 # 合成任务完成后也刷新活动时间

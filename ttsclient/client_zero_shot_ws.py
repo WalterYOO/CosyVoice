@@ -44,6 +44,32 @@ def split_text_into_slices(text: str) -> list[str]:
     return slices
 
 
+def create_srt_filename(wav_filename: str) -> str:
+    """根据WAV文件名创建对应的SRT文件名"""
+    if wav_filename.endswith('.wav'):
+        return wav_filename[:-4] + '.srt'
+    return wav_filename + '.srt'
+
+
+def write_segment_to_srt(srt_file, segment_index, timestamp, content):
+    """将片段信息写入SRT文件"""
+    # 提取开始和结束时间（假设timestamp格式为 "00:00:00,000 --> 00:00:00,000"）
+    time_part = timestamp.split(' --> ')
+    if len(time_part) == 2:
+        start_time = time_part[0]
+        end_time = time_part[1]
+    else:
+        # 如果格式不正确，使用默认时间
+        start_time = "00:00:00,000"
+        end_time = "00:00:01,000"
+    
+    # 写入SRT格式条目
+    srt_file.write(f"{segment_index}\n")
+    srt_file.write(f"{start_time} --> {end_time}\n")
+    srt_file.write(f"{content}\n\n")
+    srt_file.flush()  # 确保立即写入文件
+
+
 async def stream_ws_to_wav(
     uri: str,
     text: Union[str, Sequence[str]],
@@ -79,7 +105,11 @@ async def stream_ws_to_wav(
         if tasks:
             await ws.send(json.dumps(make_payload(tasks.pop(0))))
 
-        with wave.open(outfile, "wb") as wf:
+        # 创建SRT文件名
+        srt_filename = create_srt_filename(outfile)
+        
+        # 打开WAV文件和SRT文件
+        with wave.open(outfile, "wb") as wf, open(srt_filename, "w", encoding="utf-8") as srt_file:
             wf.setnchannels(1)
             wf.setsampwidth(2)
             wf.setframerate(16000)
@@ -105,6 +135,23 @@ async def stream_ws_to_wav(
                             elif msg.startswith("closing:"):
                                 # server initiated graceful close (e.g., idle timeout)
                                 break
+                            else:
+                                try:
+                                    json_data = json.loads(msg)
+                                    print(f"接收到JSON消息: {json_data}")
+
+                                    # 检查是否为segment_complete类型的消息
+                                    if json_data.get('type') == 'segment_complete':
+                                        segment_index = json_data.get('segment_index')
+                                        timestamp = json_data.get('timestamp')
+                                        content = json_data.get('content')
+                                        print(f"接收到片段完成通知: [{json_data.get('segment_index')}/{json_data.get('first_chunk_index')}/{json_data.get('last_chunk_index')}] {json_data.get('content')} {json_data.get('timestamp')}")
+                                        # 写入SRT字幕
+                                        write_segment_to_srt(srt_file, segment_index, timestamp, content)
+                                    
+                                except json.JSONDecodeError:
+                                    print(f"接收到未知文本消息: {msg}")
+                                    
             except websockets.exceptions.ConnectionClosedOK:
                 pass
             finally:
