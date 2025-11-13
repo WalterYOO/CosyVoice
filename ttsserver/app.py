@@ -595,10 +595,10 @@ async def ws_tts_zero_shot_bi(websocket: WebSocket):
                             break
                         audio_24k = i['tts_speech']
                         # 计算当前音频片段的长度（秒）
-                        if audio_24k.shape == 2:
+                        if len(audio_24k.shape) == 2:
                             segment_duration += audio_24k.shape[1] / 24000.0  # 使用原始采样率24000Hz
-                        elif audio_24k.shape == 1:
-                            segment_duration += len(audio_24k) / 24000.0  # 使用原始采样率24000Hz
+                        elif len(audio_24k.shape) == 1:
+                            segment_duration += audio_24k.shape[0] / 24000.0  # 使用原始采样率24000Hz
                         audio_16k = resampler(audio_24k)
                         pcm = (audio_16k.numpy() * (2 ** 15)).astype('int16').tobytes()
                         
