@@ -7,8 +7,16 @@ import queue
 import contextlib
 import re
 import unicodedata
+import logging
 from typing import Generator, List, Optional
 from contextlib import asynccontextmanager
+
+# 配置日志记录器
+logging.basicConfig(
+    level=logging.INFO,
+    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s'
+)
+logger = logging.getLogger(__name__)
 
 # Ensure third-party path is available as in examples
 sys.path.append('third_party/Matcha-TTS')
@@ -399,18 +407,18 @@ async def ws_tts_zero_shot(websocket: WebSocket):
             try:
                 payload = await websocket.receive_json()
             except WebSocketDisconnect as e:
-                print(f"检测到WebSocket连接断开: {e}")
+                logger.error(f"检测到WebSocket连接断开: {e}")
                 stop_event.set()
                 # 确保资源被正确清理
                 try:
                     job_queue.put(None)
                 except Exception as queue_err:
-                    print(f"清理任务队列时出错: {queue_err}")
+                    logger.error(f"清理任务队列时出错: {queue_err}")
                 
                 try:
                     await out_queue.put(None)
                 except Exception as queue_err:
-                    print(f"清理输出队列时出错: {queue_err}")
+                    logger.error(f"清理输出队列时出错: {queue_err}")
                 break
             except asyncio.CancelledError:
                 # task cancelled during shutdown
@@ -508,9 +516,9 @@ async def ws_tts_zero_shot(websocket: WebSocket):
 async def ws_tts_zero_shot_bi(websocket: WebSocket):
     try:
         await websocket.accept()
-        print("WebSocket connection accepted")
+        logger.info("WebSocket connection accepted")
     except Exception as e:
-        print(f"Failed to accept WebSocket connection: {e}")
+        logger.error(f"Failed to accept WebSocket connection: {e}")
         return
 
     model: CosyVoice2 = websocket.app.state.cosyvoice
@@ -661,10 +669,10 @@ async def ws_tts_zero_shot_bi(websocket: WebSocket):
             with contextlib.suppress(Exception):
                 await out_queue.put(None)
         except asyncio.CancelledError:
-            print("任务被取消")
+            logger.info("任务被取消")
             return
         except Exception as e:
-            print(f"发送消息时发生未知错误: {type(e).__name__}: {e}")
+            logger.error(f"发送消息时发生未知错误: {type(e).__name__}: {e}")
             # 发生未知错误时也应该尝试清理资源
             stop_event.set()
             try:
@@ -682,7 +690,7 @@ async def ws_tts_zero_shot_bi(websocket: WebSocket):
             try:
                 # 全面检查WebSocket连接状态，使用更安全的方式检查连接
                 if websocket.client_state not in (WebSocketState.CONNECTED, WebSocketState.CONNECTING):
-                    print(f"WebSocket连接已关闭或状态异常: {websocket.client_state}，关闭任务")
+                    logger.warning(f"WebSocket连接已关闭或状态异常: {websocket.client_state}，关闭任务")
                     break
                 
                 try:
@@ -690,28 +698,28 @@ async def ws_tts_zero_shot_bi(websocket: WebSocket):
                 except RuntimeError as e:
                     # 捕获WebSocket未连接的RuntimeError
                     if 'not connected' in str(e).lower() or 'need to call "accept" first' in str(e):
-                        print(f"检测到WebSocket连接错误: {e}，关闭任务")
+                        logger.error(f"检测到WebSocket连接错误: {e}，关闭任务")
                         break
                     raise  # 重新抛出其他RuntimeError
             except WebSocketDisconnect as e:
-                print(f"检测到WebSocket连接断开: {e}")
+                logger.error(f"检测到WebSocket连接断开: {e}")
                 stop_event.set()
                 # 确保资源被正确清理
                 try:
                     job_queue.put(None)
                 except Exception as queue_err:
-                    print(f"清理任务队列时出错: {queue_err}")
+                    logger.error(f"清理任务队列时出错: {queue_err}")
                 
                 try:
                     await out_queue.put(None)
                 except Exception as queue_err:
-                    print(f"清理输出队列时出错: {queue_err}")
+                    logger.error(f"清理输出队列时出错: {queue_err}")
                 break
             except asyncio.CancelledError:
-                print("任务被取消")
+                logger.info("任务被取消")
                 return
             except Exception as e:
-                print(f"接收消息时发生未知错误: {type(e).__name__}: {e}")
+                logger.error(f"接收消息时发生未知错误: {type(e).__name__}: {e}")
                 # 发生未知错误时也应该尝试清理资源
                 stop_event.set()
                 try:
@@ -775,7 +783,7 @@ async def ws_tts_zero_shot_bi(websocket: WebSocket):
                     # 尝试获取完整句子并处理
                     sentences = text_processor.get_sentences()
                     for sentence in sentences:
-                        print(f"sentence: {sentence}")
+                        logger.debug(f"sentence: {sentence}")
                         job = {
                             "tts_text": sentence,
                             "is_final": False
@@ -791,7 +799,7 @@ async def ws_tts_zero_shot_bi(websocket: WebSocket):
             if msg_type == "end":
                 # 检查是否有未处理的文本
                 remaining_text = text_processor.buffer.strip()
-                print(f"remaining_text: {remaining_text}")
+                logger.debug(f"remaining_text: {remaining_text}")
                 # 无论是否有剩余文本，都提交一个结束的job
                 job = {
                     "tts_text": remaining_text,
@@ -838,7 +846,7 @@ async def ws_tts_zero_shot_bi(websocket: WebSocket):
         sender = asyncio.create_task(sender_task())
         watchdog = asyncio.create_task(watchdog_task())
     except Exception as e:
-        print(f"Error creating tasks: {e}")
+        logger.error(f"Error creating tasks: {e}")
         stop_event.set()
         await websocket.close(code=1011)
         return
