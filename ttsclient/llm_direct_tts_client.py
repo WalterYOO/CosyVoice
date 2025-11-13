@@ -16,6 +16,7 @@
 
 import argparse
 import json
+import logging
 import queue
 import sys
 import threading
@@ -24,6 +25,14 @@ import asyncio
 from typing import Optional, Union, List
 import requests
 import websockets
+
+# 配置日志记录器
+logging.basicConfig(
+    level=logging.INFO,
+    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s',
+    stream=sys.stdout
+)
+logger = logging.getLogger('llm_direct_tts_client')
 
 
 def producer_zero_shot_ws(
@@ -45,7 +54,7 @@ def producer_zero_shot_ws(
     fmt = {"channels": 1, "sampwidth": 2, "rate": 16000}
     q.put(("format", fmt))
 
-    print(f"等待LLM生成文本并播放… (spk_id={spk_id})")
+    logger.info(f"等待LLM生成文本并播放… (spk_id={spk_id})")
 
     async def _run_persistent():
         try:
@@ -89,7 +98,7 @@ def producer_zero_shot_ws(
                         
                         # 直接发送收到的文字，不需要分段处理
                         if text:
-                            print(f"发送文本片段: {text}")
+                            logger.debug(f"发送文本片段: {text}")
                             await ws.send(json.dumps({"type": "text", "text": text}))
                         
                         # 检查是否有响应（音频或文本）
@@ -114,19 +123,19 @@ def producer_zero_shot_ws(
                                         json_data = json.loads(msg)
                                         # 处理segment_complete消息
                                         if json_data.get('type') == 'segment_complete':
-                                            print(f"接收到片段完成通知: [{json_data.get('segment_index')}/{json_data.get('first_chunk_index')}/{json_data.get('last_chunk_index')}] {json_data.get('content')} {json_data.get('timestamp')}")
+                                            logger.debug(f"接收到片段完成通知: [{json_data.get('segment_index')}/{json_data.get('first_chunk_index')}/{json_data.get('last_chunk_index')}] {json_data.get('content')} {json_data.get('timestamp')}")
                                     except json.JSONDecodeError:
-                                        print(f"接收到未知文本消息: {msg}")
+                                        logger.warning(f"接收到未知文本消息: {msg}")
                         except asyncio.TimeoutError:
                             # 超时，继续下一个文本片段
                             pass
                     
                     # 发送结束标记
-                    print("发送结束标记...")
+                    logger.info("发送结束标记...")
                     await ws.send(json.dumps({"type": "end"}))
                     
                     # 等待最终合成完成
-                    print("等待最终合成完成...")
+                    logger.info("等待最终合成完成...")
                     synth_complete = False
                     while not synth_complete:
                         try:
@@ -140,11 +149,11 @@ def producer_zero_shot_ws(
                                 elif msg == "pong":
                                     continue
                                 elif msg == "synth_complete":
-                                    print("收到最终合成完成通知")
+                                    logger.info("收到最终合成完成通知")
                                     synth_complete = True
                                     break
                                 elif msg.startswith("closing:"):
-                                    print(f"连接关闭: {msg}")
+                                    logger.info(f"连接关闭: {msg}")
                                     break
                                 else:
                                     # 尝试解析JSON消息
@@ -152,15 +161,15 @@ def producer_zero_shot_ws(
                                         json_data = json.loads(msg)
                                         # 处理segment_complete消息
                                         if json_data.get('type') == 'segment_complete':
-                                            print(f"接收到片段完成通知: [{json_data.get('segment_index')}/{json_data.get('first_chunk_index')}/{json_data.get('last_chunk_index')}] {json_data.get('content')} {json_data.get('timestamp')}")
+                                            logger.debug(f"接收到片段完成通知: [{json_data.get('segment_index')}/{json_data.get('first_chunk_index')}/{json_data.get('last_chunk_index')}] {json_data.get('content')} {json_data.get('timestamp')}")
                                     except json.JSONDecodeError:
-                                        print(f"接收到未知文本消息: {msg}")
+                                        logger.warning(f"接收到未知文本消息: {msg}")
                         except asyncio.TimeoutError:
-                            print("等待超时，假设合成已完成")
+                            logger.warning("等待超时，假设合成已完成")
                             break
                     
                 except websockets.exceptions.ConnectionClosedOK:
-                    print("连接正常关闭")
+                    logger.info("连接正常关闭")
                 finally:
                     # 取消心跳任务
                     hb.cancel()
@@ -169,9 +178,9 @@ def producer_zero_shot_ws(
                     except asyncio.CancelledError:
                         pass
         except Exception as e:
-            print(f"生产者错误：{e}", file=sys.stderr)
+            logger.error(f"生产者错误：{e}")
         finally:
-            print("网络音频拉取完成。")
+            logger.info("网络音频拉取完成。")
             q.put(("end", None))
 
     # 启动异步持久连接处理
@@ -199,17 +208,16 @@ def consumer(q: queue.Queue):
             if kind == "format":
                 fmt = payload
                 if fmt is None or fmt.get("sampwidth") != 2:
-                    print("暂仅支持 16-bit PCM WAV。", file=sys.stderr)
+                    logger.error("暂仅支持 16-bit PCM WAV。")
                     sys.exit(1)
                 try:
                     import sounddevice as sd
                 except ImportError:
-                    print(
-                        "缺少 sounddevice，请安装：pip install sounddevice",
-                        file=sys.stderr,
+                    logger.error(
+                        "缺少 sounddevice，请安装：pip install sounddevice"
                     )
                     sys.exit(1)
-                print(
+                logger.info(
                     f"初始化播放流：{fmt['channels']} 通道，{fmt['rate']} Hz，16-bit PCM"
                 )
                 stream = sd.RawOutputStream(
@@ -218,23 +226,23 @@ def consumer(q: queue.Queue):
                     dtype="int16",
                 )
                 stream.start()
-                print("播放流已启动。")
+                logger.info("播放流已启动。")
             elif kind == "data":
                 if stream is None or fmt is None:
-                    print("播放流未初始化，跳过数据块。", file=sys.stderr)
+                    logger.warning("播放流未初始化，跳过数据块。")
                     continue
                 try:
                     stream.write(payload)
                     chunk_count += 1
                     total_bytes += len(payload)
                     if chunk_count % 10 == 0:
-                        print(
+                        logger.debug(
                             f"写入数据块 #{chunk_count}：累计 {total_bytes} 字节，队列约剩余：{q.qsize()}/{q.maxsize}"
                         )
                 except Exception as e:
-                    print(f"写入播放设备失败：{e}", file=sys.stderr)
+                    logger.error(f"写入播放设备失败：{e}")
             elif kind == "end":
-                print(
+                logger.info(
                     f"接收结束标记，统计：总块数 {chunk_count}，总字节数 {total_bytes}"
                 )
                 break
@@ -256,6 +264,7 @@ def llm_stream_consumer(prompt: str, text_queue: queue.Queue, llm_host: str, llm
       - llm_host/llm_port：大模型服务地址
       - llm_model：使用的模型名称
     """
+    logger.info(f"LLM生成器已启动")
     url = f"http://{llm_host}:{llm_port}/v1/chat/completions"
     
     headers = {
@@ -280,7 +289,7 @@ def llm_stream_consumer(prompt: str, text_queue: queue.Queue, llm_host: str, llm
         
         # 检查响应状态
         if response.status_code != 200:
-            print(f"LLM API请求失败，状态码: {response.status_code}", file=sys.stderr)
+            logger.error(f"LLM API请求失败，状态码: {response.status_code}")
             text_queue.put(("end", None))
             return
             
@@ -307,7 +316,7 @@ def llm_stream_consumer(prompt: str, text_queue: queue.Queue, llm_host: str, llm
                             
                             if content:
                                 # 直接将收到的文字放入队列，不再组装句子
-                                print(f"LLM生成文本片段: {content}")
+                                logger.debug(f"LLM生成文本片段: {content}")
                                 text_queue.put(("text", content))
                                 
                                 # 记录LLM输出到文件
@@ -319,7 +328,7 @@ def llm_stream_consumer(prompt: str, text_queue: queue.Queue, llm_host: str, llm
                         continue
                          
     except Exception as e:
-        print(f"调用LLM API时出错: {e}", file=sys.stderr)
+        logger.error(f"调用LLM API时出错: {e}")
     finally:
         # 发送结束信号
         text_queue.put(("end", None))
@@ -378,9 +387,9 @@ def main():
         # 等待消费者线程结束
         cons_thread.join()
     except KeyboardInterrupt:
-        print("\n已中断播放。")
+        logger.info("\n已中断播放。")
 
-    print("播放完成。")
+    logger.info("播放完成。")
 
 
 if __name__ == "__main__":
