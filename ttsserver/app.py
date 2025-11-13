@@ -79,9 +79,17 @@ def is_pure_symbols(text: str) -> bool:
 class StreamTextProcessor:
     """流式文本处理器，用于重组和拆句"""
     
-    def __init__(self):
+    def __init__(self, min_sentence_length: int = 0):
+        """
+        初始化流式文本处理器
+        
+        Args:
+            min_sentence_length: 最短句子长度，不长于这个长度的句子不会立即输出，等待与后续句子拼接
+        """
         self.buffer = ""
         self.full_text = ""
+        self.min_sentence_length = min_sentence_length
+        self.pending_sentence = ""
     
     def add_text(self, text: str) -> None:
         """添加流式文本"""
@@ -108,7 +116,7 @@ class StreamTextProcessor:
         # 行首编号占位（用于 "1. " 这样的格式）
         norm = re.sub(r'(?m)(^[ \t#+]*\d+)\.(\s)', r'\1' + placeholder + r'\2', norm)
         
-        # 行首编号且位于行尾（当前块末尾）的占位，避免将孤立的 "1." 提前输出
+        # 行首编号且位于行尾（当前块末尾）的占位，避免将孤立的 "1. " 提前输出
         norm = re.sub(r'(?m)(^[ \t#+]*\d+)\.(?=$)', r'\1' + placeholder, norm)
         
         # 终止符正则表达式（含可选尾部引号）
@@ -125,7 +133,22 @@ class StreamTextProcessor:
             for m in end_pattern.finditer(line):
                 seg = m.group(0).replace(placeholder, '.').strip()
                 if seg and not is_pure_symbols(seg):
-                    sentences.append(seg)
+                    # 处理最短句子长度控制
+                    if self.min_sentence_length > 0:
+                        # 如果有待处理的句子，先拼接
+                        if self.pending_sentence:
+                            seg = self.pending_sentence + " " + seg
+                            self.pending_sentence = ""
+                        
+                        # 检查句子长度
+                        if len(seg) > self.min_sentence_length:
+                            sentences.append(seg)
+                        else:
+                            # 句子太短，存入待处理
+                            self.pending_sentence = seg
+                    else:
+                        # 没有长度限制，直接添加
+                        sentences.append(seg)
                 last_idx = m.end()
             
             # 处理行尾部未完成的文本
@@ -134,7 +157,22 @@ class StreamTextProcessor:
                 # 换行视为段落结束：直接输出该行尾部
                 tail_out = tail.replace(placeholder, '.').strip()
                 if tail_out and not is_pure_symbols(tail_out):
-                    sentences.append(tail_out)
+                    # 处理最短句子长度控制
+                    if self.min_sentence_length > 0:
+                        # 如果有待处理的句子，先拼接
+                        if self.pending_sentence:
+                            tail_out = self.pending_sentence + " " + tail_out
+                            self.pending_sentence = ""
+                        
+                        # 检查句子长度
+                        if len(tail_out) > self.min_sentence_length:
+                            sentences.append(tail_out)
+                        else:
+                            # 句子太短，存入待处理
+                            self.pending_sentence = tail_out
+                    else:
+                        # 没有长度限制，直接添加
+                        sentences.append(tail_out)
             else:
                 # 仅最后一行尾部进入缓冲，保留占位符以避免误切分
                 remainder_tail = tail
@@ -149,24 +187,41 @@ class StreamTextProcessor:
         # 1. 先调用get_sentences获取正常的sentences
         sentences = self.get_sentences()
         
-        # 2. 处理buffer中剩余的内容，参考llm_tts_client.py中的逻辑
+        # 2. 处理待处理的句子
+        if self.pending_sentence and not is_pure_symbols(self.pending_sentence):
+            sentences.append(self.pending_sentence)
+            self.pending_sentence = ""
+        
+        # 3. 处理buffer中剩余的内容，参考llm_tts_client.py中的逻辑
         if self.buffer.strip():
             # 还原行首编号占位符
             sentence = self.buffer.strip().replace('<<DOT_PLACEHOLDER>>', '.')
             if sentence and not is_pure_symbols(sentence):
                 sentences.append(sentence)
         
-        # 3. 返回最后获取的所有sentences
+        # 4. 返回最后获取的所有sentences
         return sentences
     
     def get_full_text(self) -> str:
         """获取所有已接收的文本"""
         return self.full_text
     
+    def set_min_sentence_length(self, length: int) -> None:
+        """
+        设置最短句子长度
+        
+        Args:
+            length: 最短句子长度，不长于这个长度的句子不会立即输出
+        """
+        if length < 0:
+            raise ValueError("最短句子长度不能为负数")
+        self.min_sentence_length = length
+    
     def reset(self) -> None:
         """重置处理器"""
         self.buffer = ""
         self.full_text = ""
+        self.pending_sentence = ""
 
 
 def _pcm_stream_zero_shot(model: CosyVoice2, tts_text: str, zero_shot_spk_id: str, text_frontend: bool) -> Generator[bytes, None, None]:
@@ -466,14 +521,15 @@ async def ws_tts_zero_shot_bi(websocket: WebSocket):
     loop = asyncio.get_running_loop()
     last_activity = time.monotonic()
     
-    # 流式文本处理器
-    text_processor = StreamTextProcessor()
-    
     # 默认配置
     config = {
         "spk_id": "cheng",  # 默认使用 cheng 作为说话人
-        "text_frontend": True
+        "text_frontend": True,
+        "min_sentence_length": 8  # 默认最小句子长度为 8
     }
+    
+    # 流式文本处理器
+    text_processor = StreamTextProcessor(min_sentence_length=config["min_sentence_length"])
     
     # 合成任务状态
     synthesis_completed = False
@@ -648,11 +704,20 @@ async def ws_tts_zero_shot_bi(websocket: WebSocket):
             if msg_type == "config":
                 new_spk_id = payload.get("spk_id")
                 new_text_frontend = payload.get("text_frontend")
+                new_min_sentence_length = payload.get("min_sentence_length")
                 
                 if new_spk_id is not None:
                     config["spk_id"] = new_spk_id
                 if new_text_frontend is not None:
                     config["text_frontend"] = bool(new_text_frontend)
+                if new_min_sentence_length is not None:
+                    try:
+                        min_length = int(new_min_sentence_length)
+                        if min_length >= 0:
+                            config["min_sentence_length"] = min_length
+                            text_processor.set_min_sentence_length(min_length)
+                    except (ValueError, TypeError):
+                        pass  # 忽略无效的min_sentence_length值
                 
                 with contextlib.suppress(Exception):
                     await websocket.send_json({"type": "config_updated", "config": config})
