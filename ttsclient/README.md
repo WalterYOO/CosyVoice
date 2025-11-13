@@ -6,17 +6,19 @@ CosyVoice TTS Client 是一套用于与 CosyVoice TTS 服务器交互的客户�
 
 ```
 ./ttsclient/
-├── client_zero_shot.py       # HTTP 零样本 TTS 客户端
-├── client_zero_shot_ws.py    # WebSocket 零样本 TTS 客户端
-├── client_ws_tts.py          # 使用原系统 WebSocket 协议的 TTS 客户端
-├── llm_tts_client.py         # 对大模型响应调用 WebSocket 零样本 TTS 客户端
-├── play_zero_shot.py         # 零样本音频播放工具
-├── play_zero_shot_net.py     # 网络零样本音频播放工具
-├── play_zero_shot_net_ws.py  # WebSocket 零样本音频网络播放工具
-├── play_yinmei_tts.py        # 音美 TTS 播放工具
-├── play_tts_ws.py            # 使用原系统 WebSocket 协议的 TTS 播放工具
-├── tts_audio/                # 音频存储目录
-└── yinmei_tts_client.py      # 音美 TTS 客户端
+├── client_zero_shot.py          # HTTP 零样本 TTS 客户端
+├── client_zero_shot_ws.py       # WebSocket 零样本 TTS 客户端
+├── client_zero_shot_bi_ws.py    # 双向流式 WebSocket 零样本 TTS 客户端
+├── client_ws_tts.py             # 使用原系统 WebSocket 协议的 TTS 客户端
+├── llm_tts_client.py            # 对大模型响应调用 WebSocket 零样本 TTS 客户端
+├── llm_direct_tts_client.py     # LLM 直接 TTS 集成客户端
+├── play_zero_shot.py            # 零样本音频播放工具
+├── play_zero_shot_net.py        # 网络零样本音频播放工具
+├── play_zero_shot_net_ws.py     # WebSocket 零样本音频网络播放工具
+├── play_yinmei_tts.py           # 音美 TTS 播放工具
+├── play_tts_ws.py               # 使用原系统 WebSocket 协议的 TTS 播放工具
+├── tts_audio/                   # 音频存储目录
+└── yinmei_tts_client.py         # 音美 TTS 客户端
 ```
 
 ## 功能介绍
@@ -25,10 +27,13 @@ CosyVoice TTS Client 是一套用于与 CosyVoice TTS 服务器交互的客户�
 
 1. **零样本 TTS**：支持通过 HTTP 或 WebSocket 协议调用零样本 TTS 服务
 2. **通用 TTS**：支持通过 WebSocket 调用通用 TTS 服务，提供更多配置选项
-3. **文本分段处理**：智能按标点符号分割文本，优化长文本合成效果
-4. **边合成边播放**：支持流式获取音频并实时播放
-5. **大模型集成**：支持与大模型结合，实现文本生成与语音合成一体化
-6. **音频保存**：支持将合成的语音保存为 WAV 文件
+3. **双向流式 WebSocket**：支持实时文本输入和音频输出，实现真正的双向通信
+4. **文本分段处理**：智能按标点符号分割文本，优化长文本合成效果
+5. **边合成边播放**：支持流式获取音频并实时播放
+6. **大模型集成**：支持与大模型结合，实现文本生成与语音合成一体化
+7. **LLM 直接 TTS 集成**：实现大模型输出与 TTS 服务的实时集成，支持边生成文本边合成语音
+8. **音频保存**：支持将合成的语音保存为 WAV 文件
+9. **字幕生成**：支持生成 SRT 格式的字幕文件
 
 ## 依赖安装
 
@@ -108,13 +113,50 @@ python play_zero_shot.py /path/to/audio/directory
 python play_zero_shot_net.py --text "这是要播放的文本" --spk-id bella
 ```
 
+### 6. 双向流式 WebSocket TTS 客户端
+
+```bash
+python client_zero_shot_bi_ws.py --text "这是使用双向流式WebSocket进行的TTS合成" --spk-id bella --outfile output_bi.wav --srtfile output.srt
+```
+
+参数说明：
+- `--host`：服务器主机地址，默认 127.0.0.1
+- `--port`：服务器端口，默认 8000
+- `--text`：要合成的文本（必需）
+- `--spk-id`：零样本说话人 ID，默认 bella
+- `--outfile`：输出 WAV 文件路径，默认 tts_bi.wav
+- `--srtfile`：可选的 SRT 字幕文件路径
+- `--no-text-frontend`：禁用文本前端规范化
+- `--heartbeat-interval`：心跳间隔（秒），默认 5.0
+- `--min-sentence-length`：最小句子长度，默认 30
+
+### 7. LLM 直接 TTS 客户端
+
+```bash
+python llm_direct_tts_client.py --prompt "你好，请介绍一下你自己" --spk-id bella --host 127.0.0.1 --port 8000
+```
+
+此客户端会调用大模型API生成回答，并通过WebSocket实时合成语音并播放。
+
+参数说明：
+- `--prompt`：发送给大模型的提示文本（必需）
+- `--spk-id`：零样本说话人 ID，默认 bella
+- `--host`：WebSocket 服务器主机地址，默认 127.0.0.1
+- `--port`：WebSocket 服务器端口，默认 8000
+- `--llm-api-url`：大模型 API 地址
+- `--no-text-frontend`：禁用文本前端规范化
+
 ## 客户端特性
 
 1. **智能文本分割**：WebSocket 客户端支持按标点符号智能分割长文本，优化合成效果
 2. **心跳机制**：WebSocket 客户端实现了心跳机制，保持长连接稳定
 3. **流式处理**：支持边接收音频边保存或播放，减少等待时间
-4. **错误处理**：完善的异常捕获和错误提示
-5. **多线程异步**：部分工具使用多线程和异步处理，提高性能
+4. **双向流式通信**：双向流式WebSocket客户端支持实时文本输入和音频输出
+5. **最小句子长度控制**：支持通过min_sentence_length参数控制文本缓冲，优化合成效果
+6. **字幕生成**：支持生成SRT格式的字幕文件
+7. **LLM实时集成**：支持大模型输出与TTS服务的实时集成，实现边生成文本边合成语音
+8. **错误处理**：完善的异常捕获和错误提示
+9. **多线程异步**：部分工具使用多线程和异步处理，提高性能
 
 ## 注意事项
 
@@ -158,4 +200,57 @@ outfile = "ws_api_example.wav"
 
 asyncio.run(stream_ws_to_wav(uri, text, spk_id, outfile))
 print(f"音频已保存到 {outfile}")
+```
+
+### 双向流式 WebSocket TTS 示例
+
+```python
+import asyncio
+from client_zero_shot_bi_ws import stream_bi_ws_to_wav
+
+uri = "ws://127.0.0.1:8000/ws/tts/zero_shot_bi"
+text = "这是一个双向流式WebSocket API调用示例，支持实时文本输入和音频输出。"
+spk_id = "bella"
+outfile = "bi_ws_api_example.wav"
+srtfile = "bi_ws_api_example.srt"  # 可选的SRT字幕文件
+
+asyncio.run(stream_bi_ws_to_wav(uri, text, spk_id, outfile, srtfile))
+print(f"音频已保存到 {outfile}")
+print(f"字幕已保存到 {srtfile}")
+```
+
+### LLM 直接 TTS 集成示例
+
+```python
+from llm_direct_tts_client import producer_zero_shot_ws, consumer, llm_stream_consumer
+import queue
+import threading
+
+# 创建队列
+text_queue = queue.Queue()
+audio_queue = queue.Queue()
+
+# 启动音频播放线程
+consumer_thread = threading.Thread(target=consumer, args=(audio_queue,))
+consumer_thread.daemon = True
+consumer_thread.start()
+
+# 启动TTS线程
+producer_thread = threading.Thread(target=producer_zero_shot_ws, 
+                                  args=(text_queue, audio_queue, "127.0.0.1", 8000, "bella"))
+producer_thread.daemon = True
+producer_thread.start()
+
+# 启动LLM线程
+llm_thread = threading.Thread(target=llm_stream_consumer, 
+                            args=("请介绍一下你自己", text_queue, "http://localhost:8000/generate"))
+llm_thread.daemon = True
+llm_thread.start()
+
+# 等待线程结束
+llm_thread.join()
+text_queue.put(None)  # 发送结束信号
+producer_thread.join()
+audio_queue.put(None)  # 发送结束信号
+consumer_thread.join()
 ```

@@ -182,9 +182,14 @@ python -m ttsserver.client_zero_shot --text "你好，这是一段测试文本�
    {
      "type": "config",
      "spk_id": "bella",
-     "text_frontend": true
+     "text_frontend": true,
+     "min_sentence_length": 8
    }
    ```
+   其中：
+   - `spk_id`：说话人ID（默认 "cheng"）
+   - `text_frontend`：是否启用前端文本处理（默认 true）
+   - `min_sentence_length`：最短句子长度，小于此长度的句子会被合并处理（默认 8）
 
 4. **获取说话人列表请求**
    ```json
@@ -211,6 +216,19 @@ python -m ttsserver.client_zero_shot --text "你好，这是一段测试文本�
    ```json
    {"type": "spks_list", "spks": ["bella", "..."]}
    ```
+5. **片段完成消息**：当一个文本片段合成完成时发送
+   ```json
+   {
+     "type": "segment_complete",
+     "segment_index": 1,
+     "content": "文本内容",
+     "timestamp": "00:00:00,000 --> 00:00:02,500",
+     "start_time": "00:00:00,000",
+     "end_time": "00:00:02,500",
+     "first_chunk_index": 0,
+     "last_chunk_index": 10
+   }
+   ```
 
 ### 使用内置 WebSocket 客户端脚本
 
@@ -230,5 +248,7 @@ python -m ttsserver.client_zero_shot_ws --text "这是通过WebSocket进行的TT
 - 如需复现官方网页 demo 的音色细节，可将 `text_frontend=false`（取决于你的模型和数据）。
 - WebSocket API 相比 HTTP API 具有更低的延迟和更好的连接管理，适合需要连续合成多段文本的场景。
 - WebSocket 连接会在 10 秒无活动（无消息交互且无合成任务）后自动关闭。
-- 若需支持上传零样本提示音和文本并动态生成 `spk_id`，可在此服务基础上扩展新端点（本版本仅使用已保存的 `spk_id`）。
+- 双向流式 WebSocket 接口 (`/ws/tts/zero_shot_bi`) 支持文本实时输入和音频流式输出，带有智能文本分割和合并功能。
+- 最短句子长度控制可避免过于碎片化的音频输出，提升合成流畅度。
+- 片段完成消息包含精确的时间戳信息，可用于生成字幕或同步显示。
 - 服务启动时会自动进行模型预热，加载第一个可用的说话人进行推理测试。
