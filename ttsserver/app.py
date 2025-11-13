@@ -632,6 +632,7 @@ async def ws_tts_zero_shot_bi(websocket: WebSocket):
                     # 构造包含片段标识、内容、序号和时间戳的消息
                     segment_msg = {
                         "type": "segment_complete",
+                        "spk_id": spk_id,
                         "segment_index": segment_counter,
                         "content": tts_text,
                         "timestamp": srt_timestamp,
