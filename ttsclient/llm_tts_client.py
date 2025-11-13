@@ -21,7 +21,8 @@ import sys
 import threading
 import time
 import asyncio
-from typing import Optional
+import random
+from typing import Optional, Union, List
 import requests
 import websockets
 
@@ -139,7 +140,7 @@ def producer_zero_shot_ws(
     host: str,
     port: int,
     text_queue: queue.Queue,
-    spk_id: str = "bella",
+    spk_id: Union[str, List[str]] = "bella",
     text_frontend: bool = True,
 ):
     """建立一次 /ws/tts/zero_shot WebSocket 连接，复用进行多次TTS请求，将原始 PCM 数据分块入队。"""
@@ -149,9 +150,12 @@ def producer_zero_shot_ws(
     fmt = {"channels": 1, "sampwidth": 2, "rate": 16000}
     q.put(("format", fmt))
 
-    print(f"等待LLM生成文本并播放… (spk_id={spk_id})")
+    # 确保spk_id是字符串格式
+    current_spk_id = spk_id[0] if isinstance(spk_id, list) and spk_id else spk_id
+    print(f"等待LLM生成文本并播放… (初始spk_id={current_spk_id})")
 
     async def _run_persistent():
+        nonlocal current_spk_id
         try:
             async with websockets.connect(uri, max_size=None) as websocket:
                 # 心跳维持连接，避免片段间隙导致服务端超时断开
@@ -192,6 +196,16 @@ def producer_zero_shot_ws(
                     print(f"按 {len(slices)} 个片段逐片合成并播放…")
 
                     for i, seg in enumerate(slices, start=1):
+                        # 从spk_ids中随机选择一个与当前说话人不同的说话人ID
+                        if isinstance(spk_id, list) and len(spk_id) > 1:
+                            # 创建一个排除当前说话人的可选列表
+                            available_spk_ids = [spk for spk in spk_id if spk != current_spk_id]
+                            # 如果有其他可选的说话人ID
+                            if available_spk_ids:
+                                new_spk_id = random.choice(available_spk_ids)
+                                current_spk_id = new_spk_id
+                                print(f"随机切换到新的说话人ID: {new_spk_id}")
+
                         preview = seg.replace("\n", " ")
                         if len(preview) > 80:
                             preview = preview[:80] + "…"
@@ -203,7 +217,7 @@ def producer_zero_shot_ws(
                         # 发送本片段的TTS请求
                         payload = {
                             "tts_text": seg,
-                            "zero_shot_spk_id": spk_id,
+                            "zero_shot_spk_id": current_spk_id,
                             "text_frontend": text_frontend,
                         }
                         await websocket.send(json.dumps(payload))
@@ -448,7 +462,7 @@ def llm_stream_consumer(prompt: str, text_queue: queue.Queue, llm_host: str, llm
 def main():
     parser = argparse.ArgumentParser(description="LLM + WebSocket 客户端，用于流式生成文本并通过TTS播放")
     parser.add_argument("--prompt", required=True, help="发送给大模型的提示文本")
-    parser.add_argument("--spk-id", default="bella", help="zero-shot 说话人ID")
+    parser.add_argument("--spk-id", default="bella", help="zero-shot 说话人ID (支持逗号分隔的多个说话人ID)")
     parser.add_argument("--host", default="127.0.0.1", help="TTS服务主机")
     parser.add_argument("--port", type=int, default=8000, help="TTS服务端口")
     parser.add_argument("--no-text-frontend", action="store_true", help="禁用文本前处理")
@@ -457,6 +471,9 @@ def main():
     parser.add_argument("--llm-model", default="Qwen3-8B-FP8", help="LLM模型名称")
     parser.add_argument("--llm-output-path", default="", help="LLM输出记录文件路径，默认为空（不记录）")
     args = parser.parse_args()
+
+    # 处理逗号分隔的说话人ID列表
+    spk_ids = [spk.strip() for spk in args.spk_id.split(',')] if ',' in args.spk_id else args.spk_id
 
     # 创建队列
     audio_q: queue.Queue = queue.Queue(maxsize=256)
@@ -472,7 +489,7 @@ def main():
         args.host,
         args.port,
         text_q,
-        args.spk_id,
+        spk_ids,
         not args.no_text_frontend,
     ), daemon=True)
     producer_thread.start()

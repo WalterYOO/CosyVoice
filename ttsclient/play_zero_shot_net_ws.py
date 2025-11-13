@@ -18,9 +18,10 @@ import argparse
 import asyncio
 import json
 import queue
+import random
 import sys
 import threading
-from typing import Optional
+from typing import Optional, Union, List
 
 import websockets
 
@@ -94,7 +95,7 @@ async def producer_zero_shot_ws(
     host: str,
     port: int,
     text: str,
-    spk_id: str = "bella",
+    spk_id: Union[str, List[str]] = "bella",
     text_frontend: bool = True,
 ):
     """按切片逐片，复用一次 /ws/tts/zero_shot 连接，将原始 PCM 数据分块入队。"""
@@ -130,7 +131,11 @@ async def producer_zero_shot_ws(
 
             hb = asyncio.create_task(heartbeat())
 
-            def make_payload(seg: str):
+            # 确保spk_id是字符串格式
+            current_spk_id = spk_id[0] if isinstance(spk_id, list) and spk_id else spk_id
+            print(f"初始说话人ID: {current_spk_id}")
+
+            def make_payload(seg: str, spk_id: str):
                 return {
                     "tts_text": seg,
                     "zero_shot_spk_id": spk_id,
@@ -142,7 +147,7 @@ async def producer_zero_shot_ws(
             if len(preview) > 80:
                 preview = preview[:80] + "…"
             print(f"片段 1/{len(tasks)}：{preview}")
-            await ws.send(json.dumps(make_payload(tasks.pop(0))))
+            await ws.send(json.dumps(make_payload(tasks.pop(0), current_spk_id)))
 
             try:
                 seg_idx = 1
@@ -158,12 +163,23 @@ async def producer_zero_shot_ws(
                                 continue
                             elif msg == "synth_complete":
                                 if tasks:
+                                    # 从spk_ids中随机选择一个与当前说话人不同的说话人ID
+                                    if isinstance(spk_id, list) and len(spk_id) > 1:
+                                        # 创建一个排除当前说话人的可选列表
+                                        available_spk_ids = [spk for spk in spk_id if spk != current_spk_id]
+                                        # 如果有其他可选的说话人ID
+                                        if available_spk_ids:
+                                            new_spk_id = random.choice(available_spk_ids)
+                                            current_spk_id = new_spk_id
+                                            print(f"随机切换到新的说话人ID: {new_spk_id}")
+                                        else:
+                                            print(f"没有其他可用的说话人ID可切换")
                                     seg_idx += 1
                                     preview = tasks[0].replace("\n", " ")
                                     if len(preview) > 80:
                                         preview = preview[:80] + "…"
                                     print(f"片段 {seg_idx}/{len(tasks)+seg_idx-1}：{preview}")
-                                    await ws.send(json.dumps(make_payload(tasks.pop(0))))
+                                    await ws.send(json.dumps(make_payload(tasks.pop(0), current_spk_id)))
                                 else:
                                     await ws.close()
                                     break
@@ -255,11 +271,14 @@ def consumer(q: queue.Queue):
 async def main_async():
     parser = argparse.ArgumentParser(description="WebSocket 客户端，用于 /ws/tts/zero_shot 流式播放")
     parser.add_argument("--text", required=True, help="要合成并播放的文本")
-    parser.add_argument("--spk-id", default="bella", help="zero-shot 说话人ID")
+    parser.add_argument("--spk-id", default="bella", help="zero-shot 说话人ID (支持逗号分隔的多个说话人ID)")
     parser.add_argument("--host", default="127.0.0.1", help="服务主机")
     parser.add_argument("--port", type=int, default=8000, help="服务端口")
     parser.add_argument("--no-text-frontend", action="store_true", help="禁用文本前处理")
     args = parser.parse_args()
+
+    # 处理逗号分隔的说话人ID列表
+    spk_ids = [spk.strip() for spk in args.spk_id.split(',')] if ',' in args.spk_id else args.spk_id
 
     q: queue.Queue = queue.Queue(maxsize=64)
 
@@ -273,7 +292,7 @@ async def main_async():
         args.host,
         args.port,
         args.text,
-        args.spk_id,
+        spk_ids,
         not args.no_text_frontend,
     )
 

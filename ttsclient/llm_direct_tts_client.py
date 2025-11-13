@@ -18,6 +18,7 @@ import argparse
 import json
 import logging
 import queue
+import random
 import sys
 import threading
 import time
@@ -124,6 +125,23 @@ def producer_zero_shot_ws(
                                         # 处理segment_complete消息
                                         if json_data.get('type') == 'segment_complete':
                                             logger.debug(f"接收到片段完成通知: [{json_data.get('segment_index')}/{json_data.get('first_chunk_index')}/{json_data.get('last_chunk_index')}] {json_data.get('content')} {json_data.get('timestamp')}")
+                                            # 从spk_ids中随机选择一个与当前说话人不同的说话人ID
+                                            if isinstance(spk_id, list) and len(spk_id) > 1:
+                                                # 创建一个排除当前说话人的可选列表
+                                                available_spk_ids = [spk for spk in spk_id if spk != current_spk_id]
+                                                # 如果有其他可选的说话人ID
+                                                if available_spk_ids:
+                                                    new_spk_id = random.choice(available_spk_ids)
+                                                    current_spk_id = new_spk_id
+                                                    logger.info(f"随机切换到新的说话人ID: {new_spk_id}")
+                                                    # 发送config消息更新说话人
+                                                    await ws.send(json.dumps({
+                                                        "type": "config",
+                                                        "spk_id": new_spk_id,
+                                                        "text_frontend": text_frontend
+                                                    }))
+                                                else:
+                                                    logger.info(f"没有其他可用的说话人ID可切换")
                                     except json.JSONDecodeError:
                                         logger.warning(f"接收到未知文本消息: {msg}")
                         except asyncio.TimeoutError:
@@ -162,6 +180,23 @@ def producer_zero_shot_ws(
                                         # 处理segment_complete消息
                                         if json_data.get('type') == 'segment_complete':
                                             logger.debug(f"接收到片段完成通知: [{json_data.get('segment_index')}/{json_data.get('first_chunk_index')}/{json_data.get('last_chunk_index')}] {json_data.get('content')} {json_data.get('timestamp')}")
+                                            # 从spk_ids中随机选择一个与当前说话人不同的说话人ID
+                                            if isinstance(spk_id, list) and len(spk_id) > 1:
+                                                # 创建一个排除当前说话人的可选列表
+                                                available_spk_ids = [spk for spk in spk_id if spk != current_spk_id]
+                                                # 如果有其他可选的说话人ID
+                                                if available_spk_ids:
+                                                    new_spk_id = random.choice(available_spk_ids)
+                                                    current_spk_id = new_spk_id
+                                                    logger.info(f"随机切换到新的说话人ID: {new_spk_id}")
+                                                    # 发送config消息更新说话人
+                                                    await ws.send(json.dumps({
+                                                        "type": "config",
+                                                        "spk_id": new_spk_id,
+                                                        "text_frontend": text_frontend
+                                                    }))
+                                                else:
+                                                    logger.info(f"没有其他可用的说话人ID可切换")
                                     except json.JSONDecodeError:
                                         logger.warning(f"接收到未知文本消息: {msg}")
                         except asyncio.TimeoutError:
