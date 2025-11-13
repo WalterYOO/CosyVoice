@@ -114,7 +114,7 @@ def producer_zero_shot_ws(
                                         json_data = json.loads(msg)
                                         # 处理segment_complete消息
                                         if json_data.get('type') == 'segment_complete':
-                                            print(f"接收到片段完成通知: {json_data.get('content')}")
+                                            print(f"接收到片段完成通知: [{json_data.get('segment_index')}/{json_data.get('first_chunk_index')}/{json_data.get('last_chunk_index')}] {json_data.get('content')} {json_data.get('timestamp')}")
                                     except json.JSONDecodeError:
                                         print(f"接收到未知文本消息: {msg}")
                         except asyncio.TimeoutError:
@@ -152,7 +152,7 @@ def producer_zero_shot_ws(
                                         json_data = json.loads(msg)
                                         # 处理segment_complete消息
                                         if json_data.get('type') == 'segment_complete':
-                                            print(f"接收到片段完成通知: {json_data.get('content')}")
+                                            print(f"接收到片段完成通知: [{json_data.get('segment_index')}/{json_data.get('first_chunk_index')}/{json_data.get('last_chunk_index')}] {json_data.get('content')} {json_data.get('timestamp')}")
                                     except json.JSONDecodeError:
                                         print(f"接收到未知文本消息: {msg}")
                         except asyncio.TimeoutError:
