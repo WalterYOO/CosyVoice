@@ -18,6 +18,7 @@ from cosyvoice.vllm.cosyvoice2 import CosyVoice2ForCausalLM
 ModelRegistry.register_model("CosyVoice2ForCausalLM", CosyVoice2ForCausalLM)
 
 from fastapi import FastAPI, Form, Request, WebSocket, WebSocketDisconnect
+from fastapi.websockets import WebSocketState
 from fastapi.responses import StreamingResponse, JSONResponse
 
 import torchaudio
@@ -334,12 +335,19 @@ async def ws_tts_zero_shot(websocket: WebSocket):
         while True:
             try:
                 payload = await websocket.receive_json()
-            except WebSocketDisconnect:
+            except WebSocketDisconnect as e:
+                print(f"检测到WebSocket连接断开: {e}")
                 stop_event.set()
-                with contextlib.suppress(Exception):
+                # 确保资源被正确清理
+                try:
                     job_queue.put(None)
-                with contextlib.suppress(Exception):
+                except Exception as queue_err:
+                    print(f"清理任务队列时出错: {queue_err}")
+                
+                try:
                     await out_queue.put(None)
+                except Exception as queue_err:
+                    print(f"清理输出队列时出错: {queue_err}")
                 break
             except asyncio.CancelledError:
                 # task cancelled during shutdown
@@ -435,7 +443,12 @@ async def ws_tts_zero_shot(websocket: WebSocket):
 
 @app.websocket("/ws/tts/zero_shot_bi")
 async def ws_tts_zero_shot_bi(websocket: WebSocket):
-    await websocket.accept()
+    try:
+        await websocket.accept()
+        print("WebSocket connection accepted")
+    except Exception as e:
+        print(f"Failed to accept WebSocket connection: {e}")
+        return
 
     model: CosyVoice2 = websocket.app.state.cosyvoice
     if model is None:
@@ -548,22 +561,68 @@ async def ws_tts_zero_shot_bi(websocket: WebSocket):
             with contextlib.suppress(Exception):
                 await out_queue.put(None)
         except asyncio.CancelledError:
+            print("任务被取消")
             return
+        except Exception as e:
+            print(f"发送消息时发生未知错误: {type(e).__name__}: {e}")
+            # 发生未知错误时也应该尝试清理资源
+            stop_event.set()
+            try:
+                job_queue.put(None)
+            except:
+                pass
+            try:
+                await out_queue.put(None)
+            except:
+                pass
 
     async def receiver_task():
         nonlocal last_activity, synthesis_completed
         while True:
             try:
-                payload = await websocket.receive_json()
-            except WebSocketDisconnect:
+                # 全面检查WebSocket连接状态，使用更安全的方式检查连接
+                if websocket.client_state not in (WebSocketState.CONNECTED, WebSocketState.CONNECTING):
+                    print(f"WebSocket连接已关闭或状态异常: {websocket.client_state}，关闭任务")
+                    break
+                
+                try:
+                    payload = await websocket.receive_json()
+                except RuntimeError as e:
+                    # 捕获WebSocket未连接的RuntimeError
+                    if 'not connected' in str(e).lower() or 'need to call "accept" first' in str(e):
+                        print(f"检测到WebSocket连接错误: {e}，关闭任务")
+                        break
+                    raise  # 重新抛出其他RuntimeError
+            except WebSocketDisconnect as e:
+                print(f"检测到WebSocket连接断开: {e}")
                 stop_event.set()
-                with contextlib.suppress(Exception):
+                # 确保资源被正确清理
+                try:
                     job_queue.put(None)
-                with contextlib.suppress(Exception):
+                except Exception as queue_err:
+                    print(f"清理任务队列时出错: {queue_err}")
+                
+                try:
                     await out_queue.put(None)
+                except Exception as queue_err:
+                    print(f"清理输出队列时出错: {queue_err}")
                 break
             except asyncio.CancelledError:
+                print("任务被取消")
                 return
+            except Exception as e:
+                print(f"接收消息时发生未知错误: {type(e).__name__}: {e}")
+                # 发生未知错误时也应该尝试清理资源
+                stop_event.set()
+                try:
+                    job_queue.put(None)
+                except:
+                    pass
+                try:
+                    await out_queue.put(None)
+                except:
+                    pass
+                break
 
             last_activity = time.monotonic()
             msg_type = payload.get("type")
@@ -665,9 +724,15 @@ async def ws_tts_zero_shot_bi(websocket: WebSocket):
             return
 
     # 创建并启动任务
-    receiver = asyncio.create_task(receiver_task())
-    sender = asyncio.create_task(sender_task())
-    watchdog = asyncio.create_task(watchdog_task())
+    try:
+        receiver = asyncio.create_task(receiver_task())
+        sender = asyncio.create_task(sender_task())
+        watchdog = asyncio.create_task(watchdog_task())
+    except Exception as e:
+        print(f"Error creating tasks: {e}")
+        stop_event.set()
+        await websocket.close(code=1011)
+        return
 
     try:
         # 等待任一任务完成
