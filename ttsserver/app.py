@@ -646,6 +646,7 @@ async def ws_tts_zero_shot_bi(websocket: WebSocket):
                     segment_first_chunk = global_chunk_counter
                     # 初始化当前segment的音频长度（秒）
                     segment_duration = 0.0
+                    logger.debug(f"待合成文本 tts_text: {tts_text}")
                     for i in model.inference_zero_shot(tts_text, '', '', zero_shot_spk_id=spk_id, stream=True, text_frontend=text_frontend):
                         if stop_event.is_set():
                             break
@@ -705,6 +706,7 @@ async def ws_tts_zero_shot_bi(websocket: WebSocket):
                     loop.call_soon_threadsafe(asyncio.create_task, _safe_send_text("synth_complete"))
                 last_activity = time.monotonic()
             except Exception as e:
+                logger.error(f"合成线程发生错误: {str(e)}")
                 loop.call_soon_threadsafe(asyncio.create_task, _safe_send_text(f"error: {str(e)}"))
             finally:
                 synth_active.clear()
@@ -855,7 +857,7 @@ async def ws_tts_zero_shot_bi(websocket: WebSocket):
             # 结束标记
             if msg_type == "end":
                 # 检查是否有未处理的文本
-                remaining_text = text_processor.buffer.strip()
+                remaining_text = text_processor.get_final_sentences()
                 logger.debug(f"remaining_text: {remaining_text}")
                 # 无论是否有剩余文本，都提交一个结束的job
                 job = {
